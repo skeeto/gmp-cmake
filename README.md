@@ -69,9 +69,16 @@ What's not:
 
 - Hand-tuned per-CPU assembly under `mpn/<arch>/*.asm`
 - Fat binaries / runtime CPU dispatch
-- Cross-compilation
 - The autotools test suite (`make check`)
 - `gmp.pc` pkg-config file
+
+## Cross-compilation
+
+Supported via `CMAKE_TOOLCHAIN_FILE`. The table-generator helpers
+(`gen-fac`, `gen-sieve`, ...) are built with a host C compiler at
+configure time so they run on the build host; the rest of the
+library is built for the target. Set `CC_FOR_BUILD` in the
+environment if `cc` / `gcc` / `clang` aren't on `PATH`.
 
 Performance is below the autotools build on x86_64 / arm64 because the handwritten assembly fast paths are skipped, though `longlong.h`'s inline-asm paths still cover `umul` / `udiv` primitives. See the header comment in `CMakeLists.txt` for details.
 

@@ -10,7 +10,12 @@
 #   cmake -B build
 #   cmake --build build
 #
-# Not supported: cross-compiling, fat binaries, libgmpxx, tests, gmp.pc.
+# Cross-compiling: supported via CMAKE_TOOLCHAIN_FILE. The table-
+# generator helpers (gen-fac, gen-sieve, ...) build with a host C
+# compiler so they can run at configure time. Set CC_FOR_BUILD in
+# the environment if cc / gcc / clang aren't on PATH.
+#
+# Not supported: fat binaries, hand-tuned per-CPU assembly, tests, gmp.pc.
 
 cmake_minimum_required(VERSION 3.15)
 project(gmp VERSION 6.3.0 LANGUAGES C)
@@ -163,8 +168,54 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config.h"
 # ---------------------------------------------------------------------------
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mpn")
 
+# Path of the gen-* helper after _gmp_build_gen runs. When cross-
+# compiling, the helpers are built natively (so they can run on the
+# build host); otherwise they're built for the target. The path
+# differs by extension (.exe etc.) accordingly. Kept in sync between
+# _gmp_build_gen and _gmp_run_gen via this helper.
+function(_gmp_gen_exe_path name out_var)
+  if(CMAKE_CROSSCOMPILING)
+    # Built with the host compiler; suffix is whatever the host uses
+    # for executables, which CMake reports in CMAKE_HOST_SYSTEM_NAME-
+    # derived ways. The simplest portable answer: empty on Unix-likes,
+    # ".exe" on a Windows host. We're nearly always cross-compiling
+    # FROM a Unix host, so empty is the right default.
+    if(CMAKE_HOST_WIN32)
+      set(${out_var} "${CMAKE_CURRENT_BINARY_DIR}/gen/${name}.exe" PARENT_SCOPE)
+    else()
+      set(${out_var} "${CMAKE_CURRENT_BINARY_DIR}/gen/${name}" PARENT_SCOPE)
+    endif()
+  else()
+    set(${out_var} "${CMAKE_CURRENT_BINARY_DIR}/gen/${name}${CMAKE_EXECUTABLE_SUFFIX}" PARENT_SCOPE)
+  endif()
+endfunction()
+
 function(_gmp_build_gen name)
-  set(exe "${CMAKE_CURRENT_BINARY_DIR}/gen/${name}${CMAKE_EXECUTABLE_SUFFIX}")
+  _gmp_gen_exe_path(${name} exe)
+  if(CMAKE_CROSSCOMPILING)
+    # Build the helper with a host C compiler so it runs at configure
+    # time on the build host. The helpers only depend on mini-gmp
+    # (embedded in the source tree), so any sane C compiler suffices.
+    if(NOT _GMP_HOST_CC)
+      find_program(_GMP_HOST_CC
+        NAMES $ENV{CC_FOR_BUILD} cc gcc clang
+        DOC "Host C compiler used to build gmp-cmake's gen-* helpers when cross-compiling"
+        REQUIRED)
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/gen")
+    execute_process(
+      COMMAND "${_GMP_HOST_CC}"
+              "-I${CMAKE_CURRENT_SOURCE_DIR}"
+              "${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
+              -o "${exe}"
+      RESULT_VARIABLE _rc
+      ERROR_VARIABLE  _err)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR
+        "Failed to compile ${name}.c with host compiler ${_GMP_HOST_CC}\n${_err}")
+    endif()
+    return()
+  endif()
   try_compile(_ok
     "${CMAKE_CURRENT_BINARY_DIR}/gen/${name}-build"
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
@@ -177,8 +228,9 @@ function(_gmp_build_gen name)
 endfunction()
 
 macro(_gmp_run_gen name output)
+  _gmp_gen_exe_path(${name} _exe)
   execute_process(
-    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gen/${name}${CMAKE_EXECUTABLE_SUFFIX}" ${ARGN}
+    COMMAND "${_exe}" ${ARGN}
     OUTPUT_FILE "${output}"
     RESULT_VARIABLE _rc)
   if(NOT _rc EQUAL 0)
